@@ -448,24 +448,110 @@ test("Release A referrals and request privacy", { skip: !testUrl }, async (t) =>
     ]);
   });
 
+  await t.test("admin visibility holds survive owner management and content review", async () => {
+    const [post, heldActive] = await db.insert(postsTable).values([
+      { ...requestData, userId: individual.id, status: "active" },
+      { ...requestData, userId: individual.id, status: "active", hiddenByAdmin: true },
+    ]).returning();
+    const path = `/posts/${post.id}`;
+    const owner = (fields: object) => send(path, "PATCH", fields, individualHeaders);
+    const moderate = (status: string) => send(`/admin${path}/status`, "PATCH", { status }, adminHeaders);
+    const myPost = async () => {
+      const mine = await send("/posts/me", "GET", undefined, await signIn(individual));
+      return mine.body.find((row: Post) => row.id === post.id);
+    };
+    const assertPrivate = async (id: number) => {
+      for (const activeOnly of [true, false]) {
+        const list = await send(`/posts?activeOnly=${activeOnly}&limit=100`);
+        assert.equal(list.status, 200);
+        assert.ok(!list.body.some((row: Post) => row.id === id));
+      }
+      assert.equal((await send(`/posts/${id}`)).status, 404);
+      assert.equal((await send(`/posts/${id}/contact-access`, "POST", undefined, ngoHeaders)).status, 404);
+      assert.equal((await send("/reports", "POST", { postId: id, reason: "spam" }, ngoHeaders)).status, 404);
+    };
+    await assertPrivate(heldActive.id);
+    assert.equal((await owner({ status: "hidden", hiddenByAdmin: true })).body.hiddenByAdmin, false);
+    assert.equal((await owner({ status: "active" })).body.status, "active");
+    assert.equal((await owner({ status: "hidden" })).body.status, "hidden");
+    assert.equal((await moderate("hidden")).body.hiddenByAdmin, true);
+    for (const fields of [{ status: "active" }, { status: "active", hiddenByAdmin: false }]) {
+      const denied = await owner(fields);
+      assert.equal(denied.status, 403);
+      assert.equal(denied.body.code, "post_hidden_by_admin");
+    }
+    assert.equal((await myPost()).hiddenByAdmin, true);
+    const edited = await owner({ title: "Updated wording", hiddenByAdmin: false });
+    assert.equal(edited.body.status, "pending");
+    assert.equal(edited.body.hiddenByAdmin, true);
+    assert.equal((await send(`/admin${path}/review`, "POST", {
+      decision: "accept", expectedUpdatedAt: edited.body.updatedAt,
+    }, adminHeaders)).status, 200);
+    assert.equal((await myPost()).status, "hidden");
+    const resolved = await owner({ status: "resolved" });
+    assert.equal(resolved.body.status, "resolved");
+    assert.equal(resolved.body.hiddenByAdmin, true);
+    assert.equal((await owner({ status: "active" })).body.code, "post_hidden_by_admin");
+    await assertPrivate(post.id);
+    assert.equal((await moderate("active")).body.hiddenByAdmin, false);
+    assert.equal((await send(path)).status, 200);
+    assert.equal((await owner({ status: "hidden" })).body.hiddenByAdmin, false);
+    const [hide, show] = await Promise.all([moderate("hidden"), owner({ status: "active" })]);
+    assert.equal(hide.status, 200);
+    assert.ok([200, 403].includes(show.status));
+    const afterRace = await myPost();
+    assert.equal(afterRace.status, "hidden");
+    assert.equal(afterRace.hiddenByAdmin, true);
+    assert.equal((await moderate("removed")).body.hiddenByAdmin, true);
+    for (const status of ["active", "hidden", "resolved"]) assert.equal((await owner({ status })).status, 409);
+    const audit = await pool.query("SELECT action FROM admin_actions WHERE target_type='post' AND target_id=$1 ORDER BY id", [post.id]);
+    assert.deepEqual(audit.rows.map(row => row.action), [
+      "status:hidden", "review:accept", "status:active", "status:hidden", "status:removed",
+    ]);
+    assert.equal((await send(path, "DELETE", undefined, individualHeaders)).status, 204);
+  });
+
   const run = promisify(execFile);
   const maintenance = async (name: string, ...args: string[]) => (await run(process.execPath, [
     "--import=./scripts/node_modules/tsx/dist/loader.mjs", `./scripts/src/${name}.ts`, ...args,
   ], { cwd: workspace, timeout: 15000 })).stdout;
 
-  await t.test("migration moves only legacy ownerless pending rows and can run twice", async () => {
+  await t.test("migration classifies legacy drafts and admin hides and can run twice", async () => {
     const [legacy, submitted] = await db.insert(postsTable).values([
       { ...requestData, status: "pending", draftToken: "legacy-draft" },
       { ...requestData, status: "pending", userId: individual.id },
     ]).returning();
+    const [hidden, active, retired, restored, reviewed] = await db.insert(postsTable).values(
+      (["hidden", "active", "hidden", "active", "active"] as const).map(status => ({ ...requestData, status, userId: individual.id })),
+    ).returning();
+    await db.insert(adminActionsTable).values([
+      { targetId: hidden.id, action: "status:hidden" },
+      { targetId: active.id, action: "status:hidden" },
+      { targetId: retired.id, action: "status:hidden", note: "release-a:retire-individual-offers" },
+      { targetId: restored.id, action: "status:hidden" },
+      { targetId: restored.id, action: "status:active" },
+      { targetId: reviewed.id, action: "status:hidden" },
+      { targetId: reviewed.id, action: "review:accept" },
+    ].map(action => ({ ...action, targetType: "post", adminId: admin.id })));
     for (let i = 0; i < 2; i++) {
-      await maintenance("migrate");
+      const output = await maintenance("migrate");
+      if (i === 0) assert.ok(output.split(/\r?\n/).includes(`Re-hidden post IDs: ${active.id}`));
+      else assert.doesNotMatch(output, /Re-hidden post IDs/);
+      for (const [row, held] of [[hidden, true], [active, true], [retired, false], [restored, false], [reviewed, false]] as const) {
+        const [migrated] = await db.select().from(postsTable).where(eq(postsTable.id, row.id));
+        assert.equal(migrated.hiddenByAdmin, held);
+        assert.equal(migrated.status, held ? "hidden" : row.status);
+      }
+      const audited = await db.select({ id: adminActionsTable.targetId }).from(adminActionsTable)
+        .where(eq(adminActionsTable.note, "migration:admin-hidden-backfill"));
+      assert.deepEqual(audited, [{ id: active.id }]);
       assert.equal((await db.select().from(postsTable).where(eq(postsTable.id, legacy.id)))[0].status, "draft");
       assert.equal((await db.select().from(postsTable).where(eq(postsTable.id, submitted.id)))[0].status, "pending");
     }
   });
 
   await t.test("reviewed approval and retirement scripts are audited and repeatable", async () => {
+    const priorActions = new Set((await db.select({ id: adminActionsTable.id }).from(adminActionsTable)).map(row => row.id));
     await assert.rejects(() => maintenance("approve-referral-partners", String(verifiedNgo.id), String(noContact.id)));
     const [unapproved] = await db.select().from(ngosTable).where(eq(ngosTable.id, verifiedNgo.id));
     assert.equal(unapproved.referralApprovedAt, null);
@@ -498,7 +584,8 @@ test("Release A referrals and request privacy", { skip: !testUrl }, async (t) =>
     assert.equal(restored.get(previouslyHidden.id), "hidden");
     const ngoOffer = (await db.select().from(postsTable).where(eq(postsTable.userId, ngoUser.id))).find(p => p.postType === "offer")!;
     assert.equal(restored.get(ngoOffer.id), "active");
-    const audit = (await db.select().from(adminActionsTable)).filter(({ note }) => note?.startsWith("release-a:retire-individual-offers"));
+    const audit = (await db.select().from(adminActionsTable)).filter(({ id, note }) =>
+      !priorActions.has(id) && note?.startsWith("release-a:retire-individual-offers"));
     assert.deepEqual(audit.filter(({ targetId }) => targetId === live.id).map(({ action }) => action), ["status:hidden", "status:active"]);
     assert.equal(audit.filter(({ note }) => note === "release-a:retire-individual-offers").length, 4);
   });

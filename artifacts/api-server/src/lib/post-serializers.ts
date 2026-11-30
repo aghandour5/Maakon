@@ -51,6 +51,7 @@ export function toPublicPost(post: Post, viewerUserId?: number | null) {
 export function toPrivatePost(post: Post, viewerUserId?: number | null) {
   return {
     ...toPublicPost(post, viewerUserId),
+    hiddenByAdmin: post.hiddenByAdmin,
     status: post.status === "frozen" ? "pending" : post.status,
     contactMethod: post.contactMethod ?? null,
     contactInfo: post.contactInfo ?? null,

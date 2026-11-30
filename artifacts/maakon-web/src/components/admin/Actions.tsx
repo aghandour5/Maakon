@@ -109,7 +109,7 @@ export function PostActions({
           Change visibility
         </option>
         {Object.entries(choices)
-          .filter(([status]) => status !== post.status)
+          .filter(([status]) => status === "hidden" ? !post.hiddenByAdmin : status !== post.status)
           .map(([status, label]) => (
             <option key={status} value={status}>
               {label}

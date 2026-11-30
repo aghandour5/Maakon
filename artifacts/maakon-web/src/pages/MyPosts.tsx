@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useAuth } from "@/contexts/AuthContext";
 import { useTranslation } from "react-i18next";
@@ -34,6 +34,7 @@ interface MyPost {
   governorate: string;
   district: string | null;
   status: string;
+  hiddenByAdmin: boolean;
   urgency: string | null;
   publicLat: number | null;
   publicLng: number | null;
@@ -56,7 +57,10 @@ async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
       ...(options?.headers ?? {}),
     }),
   });
-  if (!res.ok) throw new Error(`API error ${res.status}`);
+  if (!res.ok) {
+    const error = await res.json().catch(() => null);
+    throw Object.assign(new Error(error?.error ?? `API error ${res.status}`), { code: error?.code });
+  }
   if (res.status === 204) return undefined as unknown as T;
   return res.json();
 }
@@ -110,21 +114,36 @@ export default function MyPosts() {
     if (window.history.state?.draftClaim) window.history.replaceState(null, "");
   }, []);
 
-  const fetchPosts = useCallback(async () => {
+  const pendingFetch = useRef<AbortController | null>(null);
+  const fetchPosts = useCallback(async (silent = false) => {
+    pendingFetch.current?.abort();
+    const controller = new AbortController();
+    pendingFetch.current = controller;
     try {
-      setLoading(true);
-      const data = await apiFetch<MyPost[]>("/posts/me");
-      setPosts(data);
+      if (!silent) setLoading(true);
+      const data = await apiFetch<MyPost[]>("/posts/me", { signal: controller.signal });
+      if (!controller.signal.aborted) setPosts(data);
     } catch {
-      toast({ title: t("toast_failed_load"), variant: "destructive" });
+      if (!silent && !controller.signal.aborted) toast({ title: t("toast_failed_load"), variant: "destructive" });
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }, [toast, t]);
 
   useEffect(() => {
-    if (isAuthenticated) fetchPosts();
-  }, [isAuthenticated, fetchPosts]);
+    if (!isAuthenticated) return;
+    void fetchPosts();
+    const refresh = () => {
+      if (document.visibilityState === "visible") void fetchPosts(true);
+    };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      pendingFetch.current?.abort();
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [isAuthenticated, user?.id, fetchPosts]);
 
   const handleStatusChange = async (postId: number, status: "active" | "hidden" | "resolved") => {
     try {
@@ -133,10 +152,16 @@ export default function MyPosts() {
         method: "PATCH",
         body: JSON.stringify({ status }),
       });
+      pendingFetch.current?.abort();
       setPosts(current => current.map(p => p.id === postId ? updated : p));
       toast({ title: t("toast_post_marked", { status: t(`myposts_status_${status}`) }) });
-    } catch {
-      toast({ title: t("toast_failed_update"), variant: "destructive" });
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "post_hidden_by_admin") {
+        toast({ title: t("myposts_status_hidden_by_admin"), description: t("myposts_hidden_by_admin_desc") });
+        void fetchPosts(true);
+      } else {
+        toast({ title: t("toast_failed_update"), variant: "destructive" });
+      }
     } finally {
       setActionLoading(null);
     }
@@ -153,7 +178,8 @@ export default function MyPosts() {
     try {
       setActionLoading(postToDelete.id);
       await apiFetch(`/posts/${postToDelete.id}`, { method: "DELETE" });
-      setPosts(posts.filter(p => p.id !== postToDelete.id));
+      pendingFetch.current?.abort();
+      setPosts(current => current.filter(p => p.id !== postToDelete.id));
       toast({ title: t("toast_post_deleted") });
     } catch {
       toast({ title: t("toast_failed_delete"), variant: "destructive" });
@@ -181,6 +207,7 @@ export default function MyPosts() {
         method: "PATCH",
         body: JSON.stringify({ title: editTitle, description: editDescription }),
       });
+      pendingFetch.current?.abort();
       setPosts(current => current.map(p => p.id === updated.id ? updated : p));
       setEditingPost(null);
       toast({ title: t("toast_post_updated") });
@@ -379,8 +406,13 @@ export default function MyPosts() {
                               <span className="text-xs text-slate-400 font-medium">{t(post.category)}</span>
                               <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold border ${statusInfo.color}`}>
                                 {statusInfo.icon}
-                                {t(`myposts_status_${post.status}`)}
+                                {t(post.hiddenByAdmin && post.status === "hidden" ? "myposts_status_hidden_by_admin" : `myposts_status_${post.status}`)}
                               </span>
+                              {post.hiddenByAdmin && post.status !== "hidden" && (
+                                <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold border ${STATUS_CONFIG.hidden.color}`}>
+                                  {STATUS_CONFIG.hidden.icon}{t("myposts_status_hidden_by_admin")}
+                                </span>
+                              )}
                             </div>
                             <h3 className="font-bold text-slate-800 text-base sm:text-lg truncate">{post.title}</h3>
                             <p className="text-sm text-slate-500 mt-1 line-clamp-2">{post.description}</p>
@@ -396,7 +428,9 @@ export default function MyPosts() {
                           <span>{t("myposts_created_time")} {timeAgo(post.createdAt, t)}</span>
                           {post.status !== "pending" && <span>{daysUntil(post.expiresAt, t)}</span>}
                         </div>
-                        {retiredOffer && (
+                        {post.hiddenByAdmin ? (
+                          <p className="mt-3 text-sm text-slate-600">{t("myposts_hidden_by_admin_desc")}</p>
+                        ) : retiredOffer && (
                           <p className="mt-3 text-sm text-slate-600">
                             {t("myposts_retired_offer")}{" "}
                             <Link href="/give" className="font-semibold text-emerald-800 underline underline-offset-2">
@@ -426,7 +460,7 @@ export default function MyPosts() {
                             {t("myposts_hide")}
                           </button>
                         )}
-                        {post.status === "hidden" && !retiredOffer && (
+                        {post.status === "hidden" && !post.hiddenByAdmin && !retiredOffer && (
                           <button
                             onClick={() => handleStatusChange(post.id, "active")}
                             disabled={isBeingActioned}

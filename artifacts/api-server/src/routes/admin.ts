@@ -74,6 +74,7 @@ function toAdminPost(post: typeof postsTable.$inferSelect) {
     publicContactInfo: post.publicContactInfo,
     durationDays: durationDays(post),
     status: post.status,
+    hiddenByAdmin: post.hiddenByAdmin,
     reportCount: post.reportCount,
     createdAt: post.createdAt,
     updatedAt: post.updatedAt,
@@ -247,7 +248,7 @@ router.post("/admin/posts/:id/review", async (req, res) => {
     } else if (decision === "accept") {
       const now = new Date();
       await tx.update(postsTable).set({
-        status: "active", updatedAt: nextPostVersion, lastConfirmedAt: now,
+        status: post.hiddenByAdmin ? "hidden" : "active", updatedAt: nextPostVersion, lastConfirmedAt: now,
         expiresAt: new Date(now.getTime() + durationDays(post) * 86400000),
       }).where(eq(postsTable.id, id));
     } else {
@@ -275,11 +276,23 @@ router.patch("/admin/posts/:id/status", async (req, res) => {
     return;
   }
 
-  const [post] = await db
-    .update(postsTable)
-    .set({ status, updatedAt: nextPostVersion })
-    .where(and(eq(postsTable.id, id), notInArray(postsTable.status, [...reviewStates])))
-    .returning();
+  const post = await db.transaction(async (tx) => {
+    const [updated] = await tx.update(postsTable)
+      .set({
+        status, updatedAt: nextPostVersion,
+        hiddenByAdmin: status === "hidden" || status === "active" ? status === "hidden" : undefined,
+      })
+      .where(and(eq(postsTable.id, id), notInArray(postsTable.status, [...reviewStates])))
+      .returning();
+    if (updated) await tx.insert(adminActionsTable).values({
+      adminId: req.user!.id,
+      targetType: "post",
+      targetId: id,
+      action: `status:${status}`,
+      note: typeof note === "string" ? note : null,
+    });
+    return updated;
+  });
 
   if (!post) {
     const [existing] = await db.select({ id: postsTable.id }).from(postsTable).where(eq(postsTable.id, id));
@@ -287,14 +300,6 @@ router.patch("/admin/posts/:id/status", async (req, res) => {
     res.status(404).json({ error: "Post not found" });
     return;
   }
-
-  await db.insert(adminActionsTable).values({
-    adminId: req.user!.id,
-    targetType: "post",
-    targetId: id,
-    action: `status:${status}`,
-    note: typeof note === "string" ? note : null,
-  });
 
   res.json(toAdminPost(post));
 });

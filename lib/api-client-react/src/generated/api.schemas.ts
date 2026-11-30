@@ -93,6 +93,7 @@ export interface PostPublic {
  * A post that includes exact private coordinates and address, returned only to its owner
  */
 export type PostPrivate = PostPublic & {
+  hiddenByAdmin: boolean;
   userId?: number;
   privateLat?: number | null;
   privateLng?: number | null;

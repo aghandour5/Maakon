@@ -296,6 +296,8 @@ manifest in `artifacts/maakon-web/dist/public/licenses/`.
 
 After email confirmation, individual and NGO requests appear in the Console under **Pending review**. An admin can accept a request to publish it for the requested duration, freeze it for a later decision, or reject it with an audit reason. Requesters see pending and frozen requests as **Under review** in My posts. Changing the wording of an active or hidden request sends it back for approval.
 
-Run `pnpm --filter @workspace/scripts run migrate` before deploying the API. Deploy promptly after migration so existing email links can claim their migrated drafts. Existing active requests stay published. NGO requests display only their designated public volunteer contact. Existing requester contact details become private.
+An admin hide keeps a post private until an admin chooses **Restore**, including after the owner resolves it or an admin approves edited wording. The migration checks the latest recorded status or review decision, excluding automated offer retirement. It restores the hold for recorded admin hides and logs the IDs of active posts it hides again. It cannot recover hides whose audit records were deleted with the admin account.
+
+Run `pnpm --filter @workspace/scripts run migrate` before deploying the API. Deploy promptly after migration so existing email links can claim their migrated drafts. NGO requests display only their designated public volunteer contact. Existing requester contact details become private.
 
 To roll back, stop the new API and run `UPDATE posts SET status = 'pending' WHERE status IN ('draft', 'frozen');` before restarting the previous version. The added columns and enum values can stay. The previous API resumes its original publication and contact-visibility behavior.

@@ -1,4 +1,4 @@
-import { pgTable, serial, text, timestamp, doublePrecision, integer, pgEnum } from "drizzle-orm/pg-core";
+import { pgTable, serial, text, timestamp, doublePrecision, integer, pgEnum, boolean } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 import { usersTable } from "./users";
@@ -36,6 +36,7 @@ export const postsTable = pgTable("posts", {
   publicContactInfo: text("public_contact_info"),
 
   status: postStatusEnum("status").default("pending").notNull(),
+  hiddenByAdmin: boolean("hidden_by_admin").default(false).notNull(),
   reportCount: integer("report_count").default(0).notNull(),
 
   // userId is nullable — drafts are created before sign-in
@@ -55,6 +56,7 @@ export const insertPostSchema = createInsertSchema(postsTable).omit({
   createdAt: true,
   updatedAt: true,
   reportCount: true,
+  hiddenByAdmin: true,
 });
 export type InsertPost = z.infer<typeof insertPostSchema>;
 export type Post = typeof postsTable.$inferSelect;

@@ -25,6 +25,7 @@ const request: Post = {
   privateLat: null,
   privateLng: null,
   status: "active",
+  hiddenByAdmin: false,
   reportCount: 0,
   draftToken: null,
   lastConfirmedAt: null,
@@ -40,8 +41,10 @@ test("the public serializer redacts individual contact and private location even
   assert.equal(publicPost.contactInfo, null);
   assert.equal("exactAddressPrivate" in publicPost, false);
   assert.equal("draftToken" in publicPost, false);
+  assert.equal("hiddenByAdmin" in publicPost, false);
 
   const privatePost = toPrivatePost(request, request.userId);
+  assert.equal(privatePost.hiddenByAdmin, false);
   assert.equal(privatePost.contactInfo, request.contactInfo);
   assert.equal(privatePost.contactMethod, request.contactMethod);
   assert.equal(privatePost.exactAddressPrivate, request.exactAddressPrivate);

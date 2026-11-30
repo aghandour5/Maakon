@@ -24,51 +24,28 @@ router.post("/reports", requireAuth, createReportRateLimiter, async (req, res) =
 
   const { postId, reason, details } = body.data;
 
-  const [post] = await db
-    .select({
-      id: postsTable.id,
-      userId: postsTable.userId,
-      status: postsTable.status,
-      expiresAt: postsTable.expiresAt,
-    })
-    .from(postsTable)
-    .where(eq(postsTable.id, postId))
-    .limit(1);
-
-  if (
-    !post ||
-    post.status !== "active" ||
-    (post.expiresAt && post.expiresAt.getTime() <= Date.now())
-  ) {
-    res.status(404).json({ error: "Post not found" });
-    return;
-  }
-
-  if (post.userId === req.user!.id) {
-    res.status(400).json({ error: "You cannot report your own post" });
-    return;
-  }
-
-  const normalizedDetails = details?.trim();
-
-  const [report] = await db
-    .insert(reportsTable)
-    .values({ postId, reason, details: normalizedDetails || null })
-    .returning();
-
-  // Increment report count on the post
-  await db
-    .update(postsTable)
-    .set({ reportCount: sql`${postsTable.reportCount} + 1` })
-    .where(eq(postsTable.id, postId));
-
-  res.status(201).json({
-    id: report.id,
-    postId: report.postId,
-    reason: report.reason,
-    reportedAt: report.reportedAt,
-    status: report.status,
+  const result = await db.transaction(async (tx) => {
+    const [post] = await tx.select({
+      userId: postsTable.userId, status: postsTable.status,
+      hiddenByAdmin: postsTable.hiddenByAdmin, expiresAt: postsTable.expiresAt,
+    }).from(postsTable).where(eq(postsTable.id, postId)).for("update");
+    if (!post || post.hiddenByAdmin || post.status !== "active" || (post.expiresAt && post.expiresAt.getTime() <= Date.now())) {
+      return { status: 404, body: { error: "Post not found" } };
+    }
+    if (post.userId === req.user!.id) {
+      return { status: 400, body: { error: "You cannot report your own post" } };
+    }
+    const [report] = await tx.insert(reportsTable)
+      .values({ postId, reason, details: details?.trim() || null })
+      .returning({
+        id: reportsTable.id, postId: reportsTable.postId, reason: reportsTable.reason,
+        reportedAt: reportsTable.reportedAt, status: reportsTable.status,
+      });
+    await tx.update(postsTable).set({ reportCount: sql`${postsTable.reportCount} + 1` })
+      .where(eq(postsTable.id, postId));
+    return { status: 201, body: report };
   });
+  res.status(result.status).json(result.body);
 });
 
 export default router;

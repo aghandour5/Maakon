@@ -190,7 +190,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/PostPrivate"
         "403":
-          description: Activating an offer requires an organization account.
+          description: Only an admin can restore a post hidden by an admin (post_hidden_by_admin). Activating an offer also requires an organization account.
           content:
             application/json:
               schema:
@@ -533,7 +533,10 @@ components:
       allOf:
         - $ref: "#/components/schemas/PostPublic"
         - type: object
+          required: [hiddenByAdmin]
           properties:
+            hiddenByAdmin:
+              type: boolean
             userId:
               type: integer
             privateLat:

@@ -228,6 +228,7 @@ export const ListMyPostsResponseItem = zod
   .describe("A post with no private location data exposed")
   .and(
     zod.object({
+      hiddenByAdmin: zod.boolean(),
       userId: zod.number().optional(),
       privateLat: zod.number().nullish(),
       privateLng: zod.number().nullish(),
@@ -398,6 +399,7 @@ export const UpdatePostResponse = zod
   .describe("A post with no private location data exposed")
   .and(
     zod.object({
+      hiddenByAdmin: zod.boolean(),
       userId: zod.number().optional(),
       privateLat: zod.number().nullish(),
       privateLng: zod.number().nullish(),

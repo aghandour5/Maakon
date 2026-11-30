@@ -15,6 +15,7 @@ export interface AdminPost {
   category: string;
   governorate: string;
   status: PostStatus;
+  hiddenByAdmin: boolean;
   updatedAt: string;
   district: string | null;
   providerType: string | null;

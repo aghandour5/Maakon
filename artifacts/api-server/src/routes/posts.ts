@@ -43,8 +43,8 @@ const contactAccessRateLimiter = expressRateLimit({
   message: { error: "Too many contact views. Try again in 15 minutes." },
 });
 
-function isPubliclyVisiblePost(post: Pick<Post, "status" | "expiresAt">): boolean {
-  if (post.status !== "active") {
+function isPubliclyVisiblePost(post: Pick<Post, "status" | "expiresAt" | "hiddenByAdmin">): boolean {
+  if (post.hiddenByAdmin || post.status !== "active") {
     return false;
   }
 
@@ -85,7 +85,7 @@ router.get("/posts", optionalAuth, async (req, res) => {
     return;
   }
 
-  const filters = [];
+  const filters = [eq(postsTable.hiddenByAdmin, false)];
   if (postType) filters.push(eq(postsTable.postType, postType));
   if (category) filters.push(eq(postsTable.category, category));
   if (governorate) filters.push(eq(postsTable.governorate, governorate));
@@ -107,7 +107,7 @@ router.get("/posts", optionalAuth, async (req, res) => {
     })
     .from(postsTable)
     .leftJoin(ngosTable, eq(postsTable.userId, ngosTable.userId))
-    .where(filters.length > 0 ? and(...filters) : undefined)
+    .where(and(...filters))
     .orderBy(desc(postsTable.createdAt))
     .limit(limit)
     .offset((page - 1) * limit);
@@ -291,7 +291,8 @@ router.patch("/posts/:id", requireAuth, async (req, res) => {
   const allowed = and(
     ownedPost,
     needsOfferCheck ? eq(postsTable.postType, "need") : undefined,
-    status ? notInArray(postsTable.status, [...reviewStates]) : undefined,
+    status ? notInArray(postsTable.status, [...reviewStates, "removed"]) : undefined,
+    status === "active" ? eq(postsTable.hiddenByAdmin, false) : undefined,
     editsText ? or(eq(postsTable.postType, "offer"), notInArray(postsTable.status, ["resolved", "expired", "removed", "draft"])) : undefined,
   );
 
@@ -312,14 +313,17 @@ router.patch("/posts/:id", requireAuth, async (req, res) => {
     .returning();
 
   if (!updatedPost) {
-    if (needsOfferCheck) {
-      const [offer] = await db.select({ id: postsTable.id }).from(postsTable)
-        .where(and(ownedPost, eq(postsTable.postType, "offer")));
-      if (offer) return void res.status(403).json(OFFER_REFERRAL_REQUIRED);
+    const [existing] = await db.select({
+      status: postsTable.status, hiddenByAdmin: postsTable.hiddenByAdmin, postType: postsTable.postType,
+    }).from(postsTable).where(ownedPost);
+    if (!existing) return void res.status(404).json({ error: "Post not found or forbidden" });
+    if (existing.status !== "removed" && status === "active") {
+      if (existing.hiddenByAdmin) return void res.status(403).json({
+        error: "Only an admin can restore this post", code: "post_hidden_by_admin",
+      });
+      if (needsOfferCheck && existing.postType === "offer") return void res.status(403).json(OFFER_REFERRAL_REQUIRED);
     }
-    const [existing] = await db.select({ id: postsTable.id }).from(postsTable).where(ownedPost);
-    if (existing) return void res.status(409).json({ error: "This change is unavailable for the current status" });
-    return void res.status(404).json({ error: "Post not found or forbidden" });
+    return void res.status(409).json({ error: "This change is unavailable for the current status" });
   }
 
   res.json(toPrivatePost(updatedPost, req.user!.id));
@@ -409,6 +413,7 @@ router.post(
       const [post] = await tx.select({
         id: postsTable.id,
         status: postsTable.status,
+        hiddenByAdmin: postsTable.hiddenByAdmin,
         expiresAt: postsTable.expiresAt,
         postType: postsTable.postType,
         providerType: postsTable.providerType,

@@ -50,7 +50,37 @@ async function migrate() {
       COMMIT;
     `);
 
+    await client.query("BEGIN");
+    await client.query("ALTER TABLE posts ADD COLUMN IF NOT EXISTS hidden_by_admin boolean NOT NULL DEFAULT false");
+    const rehidden = await client.query<{ target_id: number }>(`
+      WITH latest AS (
+        SELECT DISTINCT ON (target_id) target_id, action
+        FROM admin_actions
+        WHERE target_type = 'post' AND (action LIKE 'status:%' OR action LIKE 'review:%')
+          AND note IS DISTINCT FROM 'release-a:retire-individual-offers'
+        ORDER BY target_id, created_at DESC, id DESC
+      ), candidates AS (
+        SELECT p.id, p.status AS previous_status
+        FROM posts p JOIN latest ON latest.target_id = p.id
+        WHERE latest.action = 'status:hidden' AND NOT p.hidden_by_admin
+      ), held AS (
+        UPDATE posts p SET hidden_by_admin = true,
+          status = CASE WHEN c.previous_status = 'active' THEN 'hidden'::post_status ELSE p.status END,
+          updated_at = greatest(clock_timestamp(), p.updated_at + interval '1 millisecond')
+        FROM candidates c WHERE p.id = c.id
+        RETURNING p.id, c.previous_status
+      )
+      INSERT INTO admin_actions (target_type, target_id, action, note)
+      SELECT 'post', id, 'status:hidden', 'migration:admin-hidden-backfill'
+      FROM held WHERE previous_status = 'active'
+      RETURNING target_id
+    `);
+    await client.query("COMMIT");
+    if (rehidden.rows.length) console.log("Re-hidden post IDs:", rehidden.rows.map(row => row.target_id).join(", "));
     console.log("Migrations complete.");
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
   } finally {
     client.release();
     await pool.end();
